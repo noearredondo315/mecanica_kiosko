@@ -1,6 +1,12 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
+function normalizeRole(role: string | null | undefined) {
+  if (role === 'admin') return 'admin'
+  if (role === 'write' || role === 'editor') return 'write'
+  return 'read'
+}
+
 /**
  * Supabase Auth Middleware
  * 
@@ -83,7 +89,7 @@ export async function middleware(request: NextRequest) {
       .eq('id', user.id)
       .single()
     
-    if (profile?.role === 'read') {
+    if (normalizeRole(profile?.role) === 'read') {
       // Read-only users cannot access geomap
       const url = request.nextUrl.clone()
       url.pathname = '/'
@@ -99,7 +105,7 @@ export async function middleware(request: NextRequest) {
       .eq('id', user.id)
       .single()
     
-    if (profile?.role !== 'admin') {
+    if (normalizeRole(profile?.role) !== 'admin') {
       // Non-admin users cannot access admin panel
       const url = request.nextUrl.clone()
       url.pathname = '/'

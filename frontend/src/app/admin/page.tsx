@@ -13,6 +13,24 @@ import { cn } from '@/lib/utils'
 import { createClient } from '@/lib/supabase/client'
 import type { UserRole } from '@/lib/supabase/types'
 
+type CanonicalUserRole = 'admin' | 'write' | 'read'
+
+const ROLE_OPTIONS: Array<{
+  value: CanonicalUserRole
+  shortLabel: string
+  description: string
+}> = [
+  { value: 'read', shortLabel: '👁️ Lectura', description: 'Solo puede visualizar datos' },
+  { value: 'write', shortLabel: '✏️ Editor', description: 'Puede agregar tiendas' },
+  { value: 'admin', shortLabel: '👑 Admin', description: 'Acceso total' },
+]
+
+function normalizeRole(role: UserRole | string | null | undefined): CanonicalUserRole {
+  if (role === 'admin') return 'admin'
+  if (role === 'write' || role === 'editor') return 'write'
+  return 'read'
+}
+
 interface UserProfile {
   id: string
   email: string | null
@@ -37,7 +55,7 @@ export default function AdminPage() {
   const [newEmail, setNewEmail] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [newFullName, setNewFullName] = useState('')
-  const [newRole, setNewRole] = useState<UserRole>('viewer')
+  const [newRole, setNewRole] = useState<CanonicalUserRole>('read')
   const [updatingUserId, setUpdatingUserId] = useState<string | null>(null)
   const [updateError, setUpdateError] = useState<string | null>(null)
   
@@ -45,8 +63,8 @@ export default function AdminPage() {
   const [roleChangeConfirm, setRoleChangeConfirm] = useState<{
     userId: string
     userName: string
-    currentRole: UserRole
-    newRole: UserRole
+    currentRole: CanonicalUserRole
+    newRole: CanonicalUserRole
   } | null>(null)
   
   const supabase = createClient()
@@ -82,9 +100,9 @@ export default function AdminPage() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          email: newEmail,
+          email: newEmail.trim(),
           password: newPassword,
-          fullName: newFullName,
+          fullName: newFullName.trim(),
           role: newRole,
         }),
       })
@@ -110,12 +128,13 @@ export default function AdminPage() {
   }
 
   // Open confirmation modal before updating role
-  const handleRoleChangeRequest = (user: UserProfile, newRole: UserRole) => {
-    if (user.role === newRole) return
+  const handleRoleChangeRequest = (user: UserProfile, newRole: CanonicalUserRole) => {
+    const currentRole = normalizeRole(user.role)
+    if (currentRole === newRole) return
     setRoleChangeConfirm({
       userId: user.id,
       userName: user.full_name || user.email || 'Usuario',
-      currentRole: user.role,
+      currentRole,
       newRole
     })
   }
@@ -130,14 +149,18 @@ export default function AdminPage() {
     setRoleChangeConfirm(null)
     
     try {
-      const { error } = await (supabase
-        .from('profiles') as any)
-        .update({ role: newRole })
-        .eq('id', userId)
+      const response = await fetch('/api/admin/update-role', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ userId, role: newRole }),
+      })
 
-      if (error) {
-        console.error('Error updating role:', error)
-        setUpdateError(`Error al actualizar rol: ${error.message}`)
+      const result = await response.json()
+
+      if (!response.ok) {
+        setUpdateError(`Error al actualizar rol: ${result.error || 'No se pudo guardar el cambio'}`)
         setTimeout(() => setUpdateError(null), 4000)
       } else {
         setCreateSuccess(`Rol actualizado exitosamente`)
@@ -153,34 +176,22 @@ export default function AdminPage() {
     }
   }
 
-  const getRoleBadgeColor = (role: UserRole) => {
-    switch (role) {
+  const getRoleBadgeColor = (role: UserRole | CanonicalUserRole) => {
+    switch (normalizeRole(role)) {
       case 'admin': return 'bg-purple-500/20 text-purple-400 border-purple-500/30'
-      case 'write': 
-      case 'editor': return 'bg-blue-500/20 text-blue-400 border-blue-500/30'
-      case 'read': 
-      case 'viewer': return 'bg-gray-500/20 text-gray-400 border-gray-500/30'
+      case 'write': return 'bg-blue-500/20 text-blue-400 border-blue-500/30'
+      case 'read': return 'bg-gray-500/20 text-gray-400 border-gray-500/30'
       default: return 'bg-gray-500/20 text-gray-400 border-gray-500/30'
     }
   }
 
-  const getRoleLabel = (role: UserRole) => {
-    switch (role) {
+  const getRoleLabel = (role: UserRole | CanonicalUserRole) => {
+    switch (normalizeRole(role)) {
       case 'admin': return '👑 Admin'
-      case 'write': 
-      case 'editor': return '✏️ Editor'
-      case 'read': 
-      case 'viewer': return '👁️ Lectura'
-      default: return role
+      case 'write': return '✏️ Editor'
+      case 'read': return '👁️ Lectura'
+      default: return '👁️ Lectura'
     }
-  }
-  
-  // Normalize legacy role values to new values
-  const normalizeRole = (role: UserRole): 'admin' | 'write' | 'read' => {
-    if (role === 'editor') return 'write'
-    if (role === 'viewer') return 'read'
-    if (role === 'admin' || role === 'write' || role === 'read') return role
-    return 'read' // default
   }
 
   if (!isAdmin) {
@@ -337,8 +348,8 @@ export default function AdminPage() {
                       <td className="p-4">
                         <div className="relative inline-block">
                           <select
-                            value={user.role}
-                            onChange={(e) => handleRoleChangeRequest(user, e.target.value as UserRole)}
+                            value={normalizeRole(user.role)}
+                            onChange={(e) => handleRoleChangeRequest(user, e.target.value as CanonicalUserRole)}
                             disabled={user.id === profile?.id || updatingUserId === user.id}
                             className={cn(
                               'px-3 py-1 rounded-lg border text-sm font-medium',
@@ -347,9 +358,11 @@ export default function AdminPage() {
                               (user.id === profile?.id || updatingUserId === user.id) && 'opacity-50 cursor-not-allowed'
                             )}
                           >
-                            <option value="admin">👑 Admin</option>
-                            <option value="editor">✏️ Editor</option>
-                            <option value="viewer">👁️ Lectura</option>
+                            {ROLE_OPTIONS.map((roleOption) => (
+                              <option key={roleOption.value} value={roleOption.value}>
+                                {roleOption.shortLabel}
+                              </option>
+                            ))}
                           </select>
                           {updatingUserId === user.id && (
                             <Loader2 className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 animate-spin text-purple-400" />
@@ -486,7 +499,7 @@ export default function AdminPage() {
                   </label>
                   <select
                     value={newRole}
-                    onChange={(e) => setNewRole(e.target.value as UserRole)}
+                    onChange={(e) => setNewRole(e.target.value as CanonicalUserRole)}
                     className={cn(
                       'w-full px-4 py-3 rounded-xl',
                       'bg-[rgba(var(--glass-bg))] border',
@@ -494,9 +507,11 @@ export default function AdminPage() {
                     )}
                     style={{ borderColor, color: textPrimary }}
                   >
-                    <option value="viewer">👁️ Solo lectura - Solo puede visualizar datos</option>
-                    <option value="editor">✏️ Editor - Puede agregar tiendas</option>
-                    <option value="admin">👑 Administrador - Acceso total</option>
+                    {ROLE_OPTIONS.map((roleOption) => (
+                      <option key={roleOption.value} value={roleOption.value}>
+                        {roleOption.shortLabel} - {roleOption.description}
+                      </option>
+                    ))}
                   </select>
                 </div>
 

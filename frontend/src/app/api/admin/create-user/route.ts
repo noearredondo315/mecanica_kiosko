@@ -3,6 +3,28 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/ssr'
 import type { UserRole } from '@/lib/supabase/types'
 
+type CanonicalUserRole = 'admin' | 'write' | 'read'
+
+function normalizeRole(role: UserRole | string): CanonicalUserRole | null {
+  if (role === 'admin') return 'admin'
+  if (role === 'write' || role === 'editor') return 'write'
+  if (role === 'read' || role === 'viewer') return 'read'
+  return null
+}
+
+function createAdminClient() {
+  return createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!,
+    {
+      auth: {
+        autoRefreshToken: false,
+        persistSession: false
+      }
+    }
+  )
+}
+
 export async function POST(request: NextRequest) {
   try {
     // Get the current user's session to verify they're an admin
@@ -26,13 +48,13 @@ export async function POST(request: NextRequest) {
     }
 
     // Check if current user is admin
-    const { data: profile } = await supabaseClient
+    const { data: currentProfile } = await supabaseClient
       .from('profiles')
       .select('role')
       .eq('id', currentUser.id)
       .single()
 
-    if (profile?.role !== 'admin') {
+    if (currentProfile?.role !== 'admin') {
       return NextResponse.json({ error: 'Solo los administradores pueden crear usuarios' }, { status: 403 })
     }
 
@@ -44,29 +66,27 @@ export async function POST(request: NextRequest) {
       role: UserRole
     }
 
-    if (!email || !password || !fullName || !role) {
+    const normalizedEmail = email?.trim().toLowerCase()
+    const normalizedFullName = fullName?.trim()
+    const normalizedRole = normalizeRole(role)
+
+    if (!normalizedEmail || !password || !normalizedFullName || !normalizedRole) {
       return NextResponse.json({ error: 'Faltan campos requeridos' }, { status: 400 })
     }
 
     // Create user using Supabase Admin client (requires service role key)
-    const supabaseAdmin = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!,
-      {
-        auth: {
-          autoRefreshToken: false,
-          persistSession: false
-        }
-      }
-    )
+    const supabaseAdmin = createAdminClient()
 
     // Create the user
     const { data: newUser, error: createError } = await supabaseAdmin.auth.admin.createUser({
-      email,
+      email: normalizedEmail,
       password,
       email_confirm: true, // Skip email confirmation
+      app_metadata: {
+        role: normalizedRole,
+      },
       user_metadata: {
-        full_name: fullName,
+        full_name: normalizedFullName,
       },
     })
 
@@ -79,19 +99,22 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Error al crear usuario' }, { status: 500 })
     }
 
-    // Update the profile with the assigned role
-    const { error: profileError } = await supabaseAdmin
+    // Upsert guarantees the profile exists even if the auth trigger is delayed or missing.
+    const { data: profile, error: profileError } = await supabaseAdmin
       .from('profiles')
-      .update({ 
-        role,
-        full_name: fullName,
-        email 
-      })
-      .eq('id', newUser.user.id)
+      .upsert({
+        id: newUser.user.id,
+        role: normalizedRole,
+        full_name: normalizedFullName,
+        email: normalizedEmail,
+      }, { onConflict: 'id' })
+      .select('id, email, full_name, role')
+      .single()
 
     if (profileError) {
       console.error('Error updating profile:', profileError)
-      // User was created but profile update failed - still return success but log the error
+      await supabaseAdmin.auth.admin.deleteUser(newUser.user.id)
+      return NextResponse.json({ error: 'Usuario creado, pero no se pudo guardar su perfil/rol' }, { status: 500 })
     }
 
     return NextResponse.json({ 
@@ -99,7 +122,8 @@ export async function POST(request: NextRequest) {
       user: { 
         id: newUser.user.id, 
         email: newUser.user.email 
-      } 
+      },
+      profile,
     })
 
   } catch (error) {

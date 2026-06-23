@@ -6,8 +6,8 @@ export type Json =
   | { [key: string]: Json | undefined }
   | Json[]
 
-// Roles: admin (full access), write (can add stores), read (view only)
-// Legacy values 'editor' and 'viewer' are mapped to 'write' and 'read' respectively
+// Canonical roles: admin (full access), write (can add stores), read (view only).
+// Legacy values 'editor' and 'viewer' may still be read from old profiles.
 export type UserRole = 'admin' | 'write' | 'read' | 'editor' | 'viewer'
 
 export interface Database {
